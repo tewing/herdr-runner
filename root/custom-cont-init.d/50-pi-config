@@ -1,0 +1,32 @@
+#!/bin/sh
+# Runs as root on every start (linuxserver /custom-cont-init.d hook).
+# Writes pi's config into the user's home (/config) from the container env,
+# because an ssh session does not inherit that env.
+#   /etc/pi/models.json  optional provider catalog; "$OLLAMA_API_KEY" in it is
+#                        replaced with the real key
+#   PI_DEFAULT_PROVIDER, PI_DEFAULT_MODEL  written into settings.json
+set -e
+
+dir=/config/.pi/agent
+mkdir -p "$dir"
+
+if [ -f /etc/pi/models.json ]; then
+  # node, not sed, so any characters in the key are safe.
+  node -e '
+    const fs = require("fs"), dst = process.argv[1] + "/models.json";
+    let m = fs.readFileSync("/etc/pi/models.json", "utf8");
+    if (process.env.OLLAMA_API_KEY) m = m.split("$OLLAMA_API_KEY").join(process.env.OLLAMA_API_KEY);
+    fs.writeFileSync(dst, m);
+    fs.chmodSync(dst, 0o600);' "$dir"
+fi
+
+# Keeps pi's other settings.
+node -e '
+  const fs = require("fs"), f = process.argv[1] + "/settings.json";
+  const s = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {};
+  if (process.env.PI_DEFAULT_PROVIDER) s.defaultProvider = process.env.PI_DEFAULT_PROVIDER;
+  if (process.env.PI_DEFAULT_MODEL) s.defaultModel = process.env.PI_DEFAULT_MODEL;
+  fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n");' "$dir"
+
+# pi writes sessions under ~/.pi as the ssh user; mkdir above made it root-owned.
+chown -R "${PUID:-1000}:${PGID:-1000}" /config/.pi
