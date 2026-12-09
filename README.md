@@ -1,6 +1,6 @@
 # herdr-runner
 
-Container image for a remote [herdr-core](https://herdr.dev) (`hc`) host with the pi coding agent: `lscr.io/linuxserver/openssh-server` plus `hc`, node and `@earendil-works/pi-coding-agent`.
+Container image for a remote [herdr-core](https://herdr.dev) (`hc`) host with the pi coding agent: `lscr.io/linuxserver/openssh-server` plus `hc`, node, `@earendil-works/pi-coding-agent`, `gh`, `aws` and `az`.
 
 ```sh
 hc machine add <user>@<host>   # runs `ssh <host> hc connect`
