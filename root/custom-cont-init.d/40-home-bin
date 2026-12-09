@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs as root on every start (linuxserver /custom-cont-init.d hook).
+# Puts ~/bin (/config/bin) on PATH for non-interactive ssh commands
+# (`ssh host tool`, `hc exec`), which never read a profile; login shells get it
+# from /etc/profile.d/home-bin.sh.
+set -e
+
+mkdir -p /config/bin
+chown "${PUID:-1000}:${PGID:-1000}" /config/bin
+
+conf=/config/sshd/sshd_config
+[ -f "$conf" ] || exit 0
+path="/config/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# Drop any old line, then insert at the top so it stays global (not inside a Match block).
+sed -i '/^SetEnv PATH=/d' "$conf"
+sed -i "1i SetEnv PATH=$path" "$conf"

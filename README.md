@@ -18,3 +18,5 @@ pi config comes from the environment at each start (`root/custom-cont-init.d/50-
 | ----------------------------------------- | ------------------------------------------------------------------------------------- |
 | `/etc/pi/models.json` (optional mount)    | copied to `~/.pi/agent/models.json`, with `$OLLAMA_API_KEY` replaced by the env value |
 | `PI_DEFAULT_PROVIDER`, `PI_DEFAULT_MODEL` | written into `~/.pi/agent/settings.json`                                              |
+
+`~/bin` (`/config/bin`) is on PATH for login shells and non-interactive ssh commands, for static binaries you drop in.
