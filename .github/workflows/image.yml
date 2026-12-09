@@ -13,7 +13,7 @@ permissions:
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/herdr-runner
   # Immutable published tag; bump on any Dockerfile change and pin to it.
-  VERSION: "0.1.0"
+  VERSION: "0.2.0"
 
 jobs:
   build:
