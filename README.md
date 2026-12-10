@@ -1,14 +1,13 @@
 # herdr-runner
 
 Minimal container image for a remote [herdr-core](https://herdr.dev) (`hc`)
-worker node: `lscr.io/linuxserver/openssh-server` plus node, npm, and basic
-shell tools. `hc` is installed by the client on first contact. `pi` is
-installed into the PVC on first start. The full toolchain is then installed by
-`pi` following [`BOOTSTRAP.md`](BOOTSTRAP.md).
+worker node: `lscr.io/linuxserver/openssh-server` plus init scripts that
+configure passwordless sudo and an apk-to-PVC extraction mechanism. No tools
+are pre-installed — the client composes the entire environment.
 
 ```sh
 hc machine add --install <user>@<host>   # pushes hc, connects
-hc exec --on <host> 'pi'                  # start pi, then: read /config/BOOTSTRAP.md
+# client then installs basic tools, pi, and the full toolchain
 ```
 
 Published as `ghcr.io/tewing/herdr-runner:<version>` (amd64 and arm64) by
@@ -18,17 +17,25 @@ Published as `ghcr.io/tewing/herdr-runner:<version>` (amd64 and arm64) by
 
 | Layer       | What                                          | Where          | Persists? |
 | ----------- | --------------------------------------------- | -------------- | --------- |
-| **Image**   | openssh-server, tailscale sidecar, node, npm, bash, git, curl, sudo | container | no  |
-| **Init**    | Installs `pi` into PVC, configures sudo, places `BOOTSTRAP.md` | cont-init.d | no  |
-| **Client**  | Installs `hc` via `hc machine add --install`  | ~/bin          | yes       |
-| **Bootstrap** | `pi` follows `BOOTSTRAP.md` to install the full toolchain | ~/bin, ~/venvs, ~/repos | yes |
+| **Image**   | openssh-server, tailscale sidecar, sudo       | container      | no        |
+| **Init**    | Configures sudo, extracts apk packages into PVC, sets up env vars | cont-init.d | no |
+| **Client**  | Installs `hc`, `pi`, node, npm, bash, git, curl, and the full toolchain | ~/bin, ~/apk-root, ~/venvs, ~/.local | yes |
 
-The image is intentionally thin. Everything that should survive a pod restart
-lives in the PVC (`/config`): `pi`, `hc`, static binaries in `~/bin`, Python
-venvs in `~/venvs`, repos and worktrees in `~/repos` and `~/wt`.
+The image is intentionally bare. Everything lives in the PVC (`/config`):
+`pi` in `~/.local`, apk packages in `~/apk-root`, static binaries in `~/bin`,
+Python venvs in `~/venvs`, repos and worktrees in `~/repos` and `~/wt`.
 
-See [`BOOTSTRAP.md`](BOOTSTRAP.md) for the complete toolchain definition,
+The bootstrap document (maintained outside this repo) defines the toolchain,
 installation steps, secrets, git worktrees, MCPs, and usage.
+
+## How the apk-to-PVC mechanism works
+
+The init script (`root/custom-cont-init.d/45-apk-pvc`) reads
+`~/.config/apkg-packages.txt` on every pod start and extracts the listed
+packages (with dependencies) into `~/apk-root` (PVC). It only re-fetches when
+the list or Alpine version changes. Environment variables (`PATH`,
+`LD_LIBRARY_PATH`, `PYTHONHOME`) are set up so extracted binaries find their
+libraries in both login shells and non-interactive SSH commands.
 
 ## Runtime
 
@@ -38,15 +45,3 @@ Configure ssh with the base image's env (`USER_NAME`, `PUBLIC_KEY`,
 
 `~/bin` (`/config/bin`) is on PATH for login shells and non-interactive ssh
 commands, for static binaries you drop in.
-
-pi config comes from the environment at each start
-(`root/custom-cont-init.d/50-pi-config`):
-
-| Input                                     | Effect                                                                                |
-| ----------------------------------------- | ------------------------------------------------------------------------------------- |
-| `/etc/pi/models.json` (optional mount)    | copied to `~/.pi/agent/models.json`, with `$OLLAMA_API_KEY` replaced by the env value |
-| `PI_DEFAULT_PROVIDER`, `PI_DEFAULT_MODEL` | written into `~/.pi/agent/settings.json`                                              |
-
-The init script (`root/custom-cont-init.d/45-install-pi`) also configures
-passwordless sudo for the ssh user so `pi` can install system packages via
-`apk` during bootstrap.

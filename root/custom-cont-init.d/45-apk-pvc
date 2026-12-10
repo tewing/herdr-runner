@@ -1,19 +1,14 @@
 #!/bin/sh
 # Runs as root on every start (linuxserver /custom-cont-init.d hook).
-# Sets up passwordless sudo, installs pi into the PVC, extracts apk
-# packages into the PVC so the full toolchain survives pod restarts,
-# and places the bootstrap document for pi to follow.
+# Configures passwordless sudo and maintains apk packages extracted into the
+# PVC so the client's toolchain persists across pod restarts.
 set -e
 
 USER="${USER_NAME:-abc}"
 
-# Passwordless sudo so the bootstrap can run commands as root.
+# Passwordless sudo so the client and pi can install packages.
 echo "$USER ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/"$USER"
 chmod 0440 /etc/sudoers.d/"$USER"
-
-# Install pi into the PVC (/config/.local) so it survives pod restarts.
-[ -x /config/bin/pi ] || npm install --prefix /config/.local @earendil-works/pi-coding-agent
-ln -sf /config/.local/node_modules/.bin/pi /config/bin/pi
 
 # --- apk packages into the PVC -------------------------------------------------
 # apk installs to the container layer (wiped on restart). Instead, fetch
@@ -28,11 +23,10 @@ fetchdir=/tmp/apk-fetch
 
 mkdir -p /config/.config "$apkroot" "$fetchdir"
 if [ ! -f "$pkglist" ]; then
-  echo "# Task-specific apk packages — one per line. Lines starting with # are ignored." > "$pkglist"
+  echo "# apk packages — one per line. Lines starting with # are ignored." > "$pkglist"
 fi
 
-# Core packages always needed + task-specific from the list.
-allpkgs="python3 py3-pip unzip $(grep -v '^[[:space:]]*#' "$pkglist" | xargs)"
+pkgs=$(grep -v '^[[:space:]]*#' "$pkglist" | xargs)
 
 # Re-extract only when the package list changes or the Alpine version changes.
 current_tag="$(cat /etc/alpine-release 2>/dev/null)"
@@ -44,12 +38,12 @@ if [ -f "$alpine_tag" ] && [ "$(cat "$alpine_tag")" != "$current_tag" ]; then
   need_extract=1
 fi
 
-if [ "$need_extract" = "1" ]; then
+if [ "$need_extract" = "1" ] && [ -n "$pkgs" ]; then
   cd "$fetchdir"
   rm -f *.apk
   # Fetch all packages with dependencies. If this fails (no network),
   # the previously extracted files in the PVC are still usable.
-  if apk fetch --recursive $allpkgs 2>/dev/null; then
+  if apk fetch --recursive $pkgs 2>/dev/null; then
     for f in *.apk; do [ -f "$f" ] && tar xz -C "$apkroot" < "$f" 2>/dev/null; done
     cp "$pkglist" "$pkgcache"
     echo "$current_tag" > "$alpine_tag"
@@ -78,8 +72,4 @@ if [ -f "$sshd_conf" ]; then
   sed -i "1i SetEnv LD_LIBRARY_PATH=$libpath" "$sshd_conf"
 fi
 
-# --- bootstrap document --------------------------------------------------------
-mkdir -p /config
-cp /etc/herdr/BOOTSTRAP.md /config/BOOTSTRAP.md
-
-chown -R "${PUID:-1000}:${PGID:-1000}" /config/.local /config/bin /config/BOOTSTRAP.md /config/.config /config/apk-root
+chown -R "${PUID:-1000}:${PGID:-1000}" /config/.config /config/apk-root
