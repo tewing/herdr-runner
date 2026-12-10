@@ -44,7 +44,10 @@ and must be reinstalled after restart — see [Post-restart repair](#post-restar
 | ------- | --------------------------------- | ----- |
 | python3 | `python3 py3-pip`                 | needed for az venv |
 | unzip   | `unzip`                           | needed for aws-cli installer |
-| openscad | `openscad`                       | optional — 3D modeling |
+
+Task-specific tools (e.g. openscad for 3D modeling, ffmpeg for media
+processing, kubectl for Kubernetes) are installed on demand — see
+[Task-specific tools](#task-specific-tools).
 
 ## Installation
 
@@ -112,11 +115,51 @@ sudo apk del python3-dev gcc musl-dev libffi-dev openssl-dev linux-headers cargo
 az version
 ```
 
-### 5. Optional: openscad (for 3D modeling)
+## Task-specific tools
+
+Install additional tools as the work requires. Most are available as Alpine
+packages; check with `apk search <name>` first.
+
+### Install via apk (ephemeral — reinstall after restart)
 
 ```bash
+# Example: openscad for 3D modeling
 sudo apk add --no-cache openscad
 openscad --version
+
+# Example: ffmpeg for media processing
+sudo apk add --no-cache ffmpeg
+ffmpeg -version
+
+# Example: kubectl for Kubernetes
+sudo apk add --no-cache kubectl
+kubectl version --client
+```
+
+Add any task-specific packages to the `herdr-repair` script (see
+[Post-restart repair](#post-restart-repair)) so they survive pod restarts.
+
+### Install as static binary → ~/bin (persistent)
+
+Some tools ship static binaries that persist in the PVC:
+
+```bash
+# Example: terraform
+ARCH=$(uname -m); case "$ARCH" in x86_64) arch=amd64;; aarch64) arch=arm64;; esac
+TF_VERSION=1.9.8
+curl -fsSL "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_${arch}.zip" -o /tmp/tf.zip
+unzip -o /tmp/tf.zip -d ~/bin
+rm /tmp/tf.zip
+terraform version
+```
+
+### Install via pip into ~/venvs (persistent)
+
+```bash
+# Example: a Python CLI tool
+python3 -m venv ~/venvs/<tool>
+~/venvs/<tool>/bin/pip install <package>
+ln -sf ~/venvs/<tool>/bin/<command> ~/bin/<command>
 ```
 
 ## Post-restart repair
@@ -128,20 +171,17 @@ and `~/venvs`, but apk packages are gone. Reinstall them:
 sudo apk add --no-cache python3 py3-pip unzip
 ```
 
-If openscad was installed, add it:
-
-```bash
-sudo apk add --no-cache openscad
-```
-
-Consider saving a repair script:
+If you installed task-specific apk packages, add them to a repair script so
+they are reinstalled automatically:
 
 ```bash
 cat > ~/bin/herdr-repair << 'EOF'
 #!/bin/sh
 set -e
+# Core system packages
 sudo apk add --no-cache python3 py3-pip unzip
-[ -x /usr/bin/openscad ] 2>/dev/null && sudo apk add --no-cache openscad || true
+# Task-specific packages — add yours here
+# sudo apk add --no-cache openscad ffmpeg kubectl
 echo "System packages repaired."
 EOF
 chmod +x ~/bin/herdr-repair
