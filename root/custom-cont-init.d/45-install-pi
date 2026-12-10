@@ -1,0 +1,21 @@
+#!/bin/sh
+# Runs as root on every start (linuxserver /custom-cont-init.d hook).
+# Sets up passwordless sudo, installs pi into the PVC, and places the
+# bootstrap document so pi can follow it to install the full toolchain.
+set -e
+
+USER="${USER_NAME:-abc}"
+
+# Passwordless sudo so the bootstrap can `apk add` system packages.
+echo "$USER ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/"$USER"
+chmod 0440 /etc/sudoers.d/"$USER"
+
+# Install pi into the PVC (/config/.local) so it survives pod restarts.
+[ -x /config/bin/pi ] || npm install --prefix /config/.local @earendil-works/pi-coding-agent
+ln -sf /config/.local/node_modules/.bin/pi /config/bin/pi
+
+# Place the bootstrap document (overwrite so new image versions are reflected).
+mkdir -p /config
+cp /etc/herdr/BOOTSTRAP.md /config/BOOTSTRAP.md
+
+chown -R "${PUID:-1000}:${PGID:-1000}" /config/.local /config/bin /config/BOOTSTRAP.md
