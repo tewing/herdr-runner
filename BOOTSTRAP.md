@@ -7,8 +7,8 @@ PVC by the init script. `hc` was installed by the client via
 
 Follow this document to install the full toolchain, set up secrets, and prepare
 the machine for work. Everything installed into `~/bin`, `~/.local`, and
-`~/venvs` persists across pod restarts. System packages (`apk`) are ephemeral
-and must be reinstalled after restart — see [Post-restart repair](#post-restart-repair).
+`~/venvs` persists across pod restarts. System packages (`apk`) are
+auto-reinstalled on every start from a persisted package list in the PVC.
 
 ## Current state
 
@@ -38,7 +38,7 @@ and must be reinstalled after restart — see [Post-restart repair](#post-restar
 | ------------ | -------- | ------ |
 | az (Azure CLI) | 2.94.1 | pip: `azure-cli` |
 
-### System packages via apk (ephemeral — reinstall after restart)
+### System packages via apk (auto-reinstalled from PVC list on restart)
 
 | Tool    | Packages                          | Notes |
 | ------- | --------------------------------- | ----- |
@@ -117,31 +117,42 @@ az version
 
 ## Task-specific tools
 
-Install additional tools as the work requires. Most are available as Alpine
-packages; check with `apk search <name>` first.
+Install additional tools as the work requires. All three methods persist
+across pod restarts — apk packages via an auto-reinstall list in the PVC,
+static binaries and pip venvs directly in the PVC.
 
-### Install via apk (ephemeral — reinstall after restart)
+### Install via apk (auto-reinstalled on restart)
+
+`apk add` installs to the container layer, which is wiped on restart. To make
+apk packages survive, add them to a persisted list at `~/.config/apkg-packages.txt`.
+The init script reads this file on every pod start and reinstalls everything
+in it.
 
 ```bash
 # Example: openscad for 3D modeling
 sudo apk add --no-cache openscad
+echo openscad >> ~/.config/apkg-packages.txt
 openscad --version
 
 # Example: ffmpeg for media processing
 sudo apk add --no-cache ffmpeg
+echo ffmpeg >> ~/.config/apkg-packages.txt
 ffmpeg -version
-
-# Example: kubectl for Kubernetes
-sudo apk add --no-cache kubectl
-kubectl version --client
 ```
 
-Add any task-specific packages to the `herdr-repair` script (see
-[Post-restart repair](#post-restart-repair)) so they survive pod restarts.
+To remove a tool that is no longer needed:
+
+```bash
+sudo apk del openscad
+sed -i '/^openscad$/d' ~/.config/apkg-packages.txt
+```
+
+Lines starting with `#` in the package list are ignored, so you can comment
+out a package temporarily without removing the line.
 
 ### Install as static binary → ~/bin (persistent)
 
-Some tools ship static binaries that persist in the PVC:
+Static binaries live in `~/bin` in the PVC and survive restarts directly:
 
 ```bash
 # Example: terraform
@@ -165,29 +176,18 @@ ln -sf ~/venvs/<tool>/bin/<command> ~/bin/<command>
 ## Post-restart repair
 
 After a pod restart, PVC tools (pi, gh, aws, az) are still present in `~/bin`
-and `~/venvs`, but apk packages are gone. Reinstall them:
+and `~/venvs`. The init script automatically reinstalls:
+
+- Core system packages: `python3 py3-pip unzip`
+- Task-specific packages from `~/.config/apkg-packages.txt`
+
+No manual repair is needed. If something is missing, verify the package list:
 
 ```bash
-sudo apk add --no-cache python3 py3-pip unzip
+cat ~/.config/apkg-packages.txt
 ```
 
-If you installed task-specific apk packages, add them to a repair script so
-they are reinstalled automatically:
-
-```bash
-cat > ~/bin/herdr-repair << 'EOF'
-#!/bin/sh
-set -e
-# Core system packages
-sudo apk add --no-cache python3 py3-pip unzip
-# Task-specific packages — add yours here
-# sudo apk add --no-cache openscad ffmpeg kubectl
-echo "System packages repaired."
-EOF
-chmod +x ~/bin/herdr-repair
-```
-
-Then after any restart, run `herdr-repair` (or tell pi: "run herdr-repair").
+And check that the init script ran (see pod logs on startup).
 
 ## Secrets
 

@@ -14,6 +14,16 @@ chmod 0440 /etc/sudoers.d/"$USER"
 [ -x /config/bin/pi ] || npm install --prefix /config/.local @earendil-works/pi-coding-agent
 ln -sf /config/.local/node_modules/.bin/pi /config/bin/pi
 
+# Reinstall core and task-specific apk packages from the persisted list.
+# Core packages are always needed; task-specific ones are added by pi during
+# bootstrap. The list lives in the PVC so packages survive pod restarts.
+pkglist=/config/.config/apkg-packages.txt
+mkdir -p /config/.config
+if [ ! -f "$pkglist" ]; then
+  echo "# Add one package per line. Lines starting with # are ignored." > "$pkglist"
+fi
+apk add --no-cache python3 py3-pip unzip $(grep -v '^[[:space:]]*#' "$pkglist")
+
 # Place the bootstrap document (overwrite so new image versions are reflected).
 mkdir -p /config
 cp /etc/herdr/BOOTSTRAP.md /config/BOOTSTRAP.md
