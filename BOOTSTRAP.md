@@ -6,9 +6,12 @@ PVC by the init script. `hc` was installed by the client via
 `hc machine add --install`.
 
 Follow this document to install the full toolchain, set up secrets, and prepare
-the machine for work. Everything installed into `~/bin`, `~/.local`, and
-`~/venvs` persists across pod restarts. System packages (`apk`) are
-auto-reinstalled on every start from a persisted package list in the PVC.
+the machine for work. Everything persists across pod restarts in the PVC
+(`/config`): `pi` in `~/.local`, apk packages in `~/apk-root`, static binaries
+in `~/bin`, Python venvs in `~/venvs`, repos and worktrees in `~/repos` and
+`~/wt`. The init script extracts core packages (`python3`, `py3-pip`, `unzip`)
+and any task-specific packages listed in `~/.config/apkg-packages.txt` into the
+PVC on every start, re-fetching only when the list or Alpine version changes.
 
 ## Current state
 
@@ -21,6 +24,7 @@ auto-reinstalled on every start from a persisted package list in the PVC.
 | sudo (NOPASSWD) | container      | no        |
 | pi         | ~/bin/pi → ~/.local | **yes**   |
 | hc         | installed by client | **yes**   |
+| apk packages | ~/apk-root (extracted) | **yes** |
 | ~/bin      | /config/bin         | **yes**   |
 
 ## Toolchain
@@ -38,29 +42,26 @@ auto-reinstalled on every start from a persisted package list in the PVC.
 | ------------ | -------- | ------ |
 | az (Azure CLI) | 2.94.1 | pip: `azure-cli` |
 
-### System packages via apk (auto-reinstalled from PVC list on restart)
+### apk packages → ~/apk-root (persistent)
 
 | Tool    | Packages                          | Notes |
 | ------- | --------------------------------- | ----- |
 | python3 | `python3 py3-pip`                 | needed for az venv |
 | unzip   | `unzip`                           | needed for aws-cli installer |
 
-Task-specific tools (e.g. openscad for 3D modeling, ffmpeg for media
-processing, kubectl for Kubernetes) are installed on demand — see
-[Task-specific tools](#task-specific-tools).
+The init script fetches and extracts these (plus any task-specific packages
+from `~/.config/apkg-packages.txt`) into `/config/apk-root`. Environment
+variables (`PATH`, `LD_LIBRARY_PATH`, `PYTHONHOME`) are set up automatically
+so the extracted binaries find their libraries. No network access is needed
+on restart unless the package list or Alpine version changes.
 
 ## Installation
 
 Run each step with the bash tool. Check for existing installations first and
-skip if already present.
+skip if already present. Core packages (python3, py3-pip, unzip) are already
+extracted into `~/apk-root` by the init script — no need to install them.
 
-### 1. System packages needed for installs
-
-```bash
-sudo apk add --no-cache python3 py3-pip unzip
-```
-
-### 2. gh (GitHub CLI) — static binary into ~/bin
+### 1. gh (GitHub CLI) — static binary into ~/bin
 
 ```bash
 ARCH=$(uname -m)
@@ -78,7 +79,7 @@ rm -rf "/tmp/gh_${GH_VERSION}_linux_${gh_arch}"
 gh --version
 ```
 
-### 3. aws-cli v2 — installer bundle into ~/bin
+### 2. aws-cli v2 — installer bundle into ~/bin
 
 ```bash
 ARCH=$(uname -m)
@@ -95,21 +96,24 @@ rm -rf /tmp/aws /tmp/awscliv2.zip
 aws --version
 ```
 
-### 4. az (Azure CLI) — Python venv into ~/venvs/az
+### 3. az (Azure CLI) — Python venv into ~/venvs/az
 
-The venv persists in the PVC. Build dependencies are installed temporarily and
-removed after; runtime libraries (python3, libffi, openssl) stay.
+The venv persists in the PVC. python3 is already available from `~/apk-root`
+(via `PYTHONHOME`/`LD_LIBRARY_PATH` set by the init script). Build dependencies
+are installed temporarily via `apk add` (ephemeral) and removed after.
 
 ```bash
-sudo apk add --no-cache python3 py3-pip python3-dev gcc musl-dev libffi-dev openssl-dev linux-headers cargo
+# Install build-only packages (ephemeral — gone after restart, only needed now).
+sudo apk add --no-cache python3-dev gcc musl-dev libffi-dev openssl-dev linux-headers cargo
 
+# Create the venv using the PVC python3.
 python3 -m venv ~/venvs/az
 ~/venvs/az/bin/pip install --no-cache-dir --upgrade pip
 ~/venvs/az/bin/pip install --no-cache-dir azure-cli==2.94.1
 find ~/venvs/az -name __pycache__ -prune -exec rm -rf {} +
 ln -sf ~/venvs/az/bin/az ~/bin/az
 
-# Remove build-only packages; keep python3 and runtime libs.
+# Remove build-only packages.
 sudo apk del python3-dev gcc musl-dev libffi-dev openssl-dev linux-headers cargo
 
 az version
@@ -118,33 +122,33 @@ az version
 ## Task-specific tools
 
 Install additional tools as the work requires. All three methods persist
-across pod restarts — apk packages via an auto-reinstall list in the PVC,
-static binaries and pip venvs directly in the PVC.
+across pod restarts — apk packages are extracted into `~/apk-root` (PVC),
+static binaries and pip venvs live directly in the PVC.
 
-### Install via apk (auto-reinstalled on restart)
+### Install via apk (extracted to ~/apk-root, persistent)
 
-`apk add` installs to the container layer, which is wiped on restart. To make
-apk packages survive, add them to a persisted list at `~/.config/apkg-packages.txt`.
-The init script reads this file on every pod start and reinstalls everything
-in it.
+Add the package to `~/.config/apkg-packages.txt`. The init script fetches and
+extracts it (with all dependencies) into `~/apk-root` on the next start, or
+immediately with `apk fetch`:
 
 ```bash
-# Example: openscad for 3D modeling
-sudo apk add --no-cache openscad
-echo openscad >> ~/.config/apkg-packages.txt
-openscad --version
-
 # Example: ffmpeg for media processing
-sudo apk add --no-cache ffmpeg
+# Add to the persisted list so the init script maintains it:
 echo ffmpeg >> ~/.config/apkg-packages.txt
+
+# Install now (don't wait for next restart):
+sudo apk fetch --recursive --stdout ffmpeg | tar xz -C ~/apk-root 2>/dev/null || {
+  cd /tmp && sudo apk fetch --recursive ffmpeg && for f in *.apk; do sudo tar xz -C ~/apk-root < "$f" 2>/dev/null; done; rm -f /tmp/*.apk
+}
 ffmpeg -version
 ```
 
 To remove a tool that is no longer needed:
 
 ```bash
-sudo apk del openscad
-sed -i '/^openscad$/d' ~/.config/apkg-packages.txt
+sed -i '/^ffmpeg$/d' ~/.config/apkg-packages.txt
+# The extracted files remain in ~/apk-root until manually cleaned or
+# the init script re-extracts from the updated list.
 ```
 
 Lines starting with `#` in the package list are ignored, so you can comment
@@ -173,21 +177,20 @@ python3 -m venv ~/venvs/<tool>
 ln -sf ~/venvs/<tool>/bin/<command> ~/bin/<command>
 ```
 
-## Post-restart repair
+## Post-restart behavior
 
-After a pod restart, PVC tools (pi, gh, aws, az) are still present in `~/bin`
-and `~/venvs`. The init script automatically reinstalls:
+After a pod restart, everything is still available — no manual repair needed:
 
-- Core system packages: `python3 py3-pip unzip`
-- Task-specific packages from `~/.config/apkg-packages.txt`
-
-No manual repair is needed. If something is missing, verify the package list:
-
-```bash
-cat ~/.config/apkg-packages.txt
-```
-
-And check that the init script ran (see pod logs on startup).
+- `pi`, `hc`, static binaries in `~/bin`, venvs in `~/venvs` persist in the PVC.
+- apk packages in `~/apk-root` persist in the PVC.
+- The init script re-extracts packages only if `~/.config/apkg-packages.txt`
+  changed or the Alpine version changed. Otherwise it just sets up
+  `PATH`, `LD_LIBRARY_PATH`, and `PYTHONHOME`.
+- Build-only packages installed via `sudo apk add` during bootstrap (gcc, dev
+  headers) are gone. Reinstall them only if you need to build something:
+  ```bash
+  sudo apk add --no-cache gcc musl-dev python3-dev libffi-dev openssl-dev
+  ```
 
 ## Secrets
 
@@ -325,7 +328,7 @@ hc attach   # attach to the running terminal
 | gh      | Re-run the gh install step with a new `GH_VERSION` |
 | aws-cli | Re-run the aws-cli install step (downloads latest) |
 | az      | `~/venvs/az/bin/pip install --upgrade azure-cli` |
-| system  | `sudo apk upgrade` |
+| apk packages | Delete `~/.config/.apkg-packages.cached` to force re-extraction on next start, or run `apk fetch --recursive <pkg>` and extract to `~/apk-root` manually |
 | hc      | `hc machine update --on <node>` (from client) |
 
 ### Verify the full toolchain

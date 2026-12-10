@@ -1,12 +1,13 @@
 #!/bin/sh
 # Runs as root on every start (linuxserver /custom-cont-init.d hook).
-# Sets up passwordless sudo, installs pi into the PVC, and places the
-# bootstrap document so pi can follow it to install the full toolchain.
+# Sets up passwordless sudo, installs pi into the PVC, extracts apk
+# packages into the PVC so the full toolchain survives pod restarts,
+# and places the bootstrap document for pi to follow.
 set -e
 
 USER="${USER_NAME:-abc}"
 
-# Passwordless sudo so the bootstrap can `apk add` system packages.
+# Passwordless sudo so the bootstrap can run commands as root.
 echo "$USER ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/"$USER"
 chmod 0440 /etc/sudoers.d/"$USER"
 
@@ -14,18 +15,71 @@ chmod 0440 /etc/sudoers.d/"$USER"
 [ -x /config/bin/pi ] || npm install --prefix /config/.local @earendil-works/pi-coding-agent
 ln -sf /config/.local/node_modules/.bin/pi /config/bin/pi
 
-# Reinstall core and task-specific apk packages from the persisted list.
-# Core packages are always needed; task-specific ones are added by pi during
-# bootstrap. The list lives in the PVC so packages survive pod restarts.
-pkglist=/config/.config/apkg-packages.txt
-mkdir -p /config/.config
-if [ ! -f "$pkglist" ]; then
-  echo "# Add one package per line. Lines starting with # are ignored." > "$pkglist"
-fi
-apk add --no-cache python3 py3-pip unzip $(grep -v '^[[:space:]]*#' "$pkglist")
+# --- apk packages into the PVC -------------------------------------------------
+# apk installs to the container layer (wiped on restart). Instead, fetch
+# packages and extract them to /config/apk-root so they persist in the PVC.
+# Environment variables below make the extracted binaries find their libraries.
 
-# Place the bootstrap document (overwrite so new image versions are reflected).
+apkroot=/config/apk-root
+pkglist=/config/.config/apkg-packages.txt
+pkgcache=/config/.config/.apkg-packages.cached
+alpine_tag=/config/.config/.apkg-alpine-tag
+fetchdir=/tmp/apk-fetch
+
+mkdir -p /config/.config "$apkroot" "$fetchdir"
+if [ ! -f "$pkglist" ]; then
+  echo "# Task-specific apk packages — one per line. Lines starting with # are ignored." > "$pkglist"
+fi
+
+# Core packages always needed + task-specific from the list.
+allpkgs="python3 py3-pip unzip $(grep -v '^[[:space:]]*#' "$pkglist" | xargs)"
+
+# Re-extract only when the package list changes or the Alpine version changes.
+current_tag="$(cat /etc/alpine-release 2>/dev/null)"
+need_extract=0
+if ! [ -f "$pkgcache" ] || ! cmp -s "$pkglist" "$pkgcache"; then
+  need_extract=1
+fi
+if [ -f "$alpine_tag" ] && [ "$(cat "$alpine_tag")" != "$current_tag" ]; then
+  need_extract=1
+fi
+
+if [ "$need_extract" = "1" ]; then
+  cd "$fetchdir"
+  rm -f *.apk
+  # Fetch all packages with dependencies. If this fails (no network),
+  # the previously extracted files in the PVC are still usable.
+  if apk fetch --recursive $allpkgs 2>/dev/null; then
+    for f in *.apk; do [ -f "$f" ] && tar xz -C "$apkroot" < "$f" 2>/dev/null; done
+    cp "$pkglist" "$pkgcache"
+    echo "$current_tag" > "$alpine_tag"
+  fi
+fi
+
+# Build LD_LIBRARY_PATH from all directories containing shared libraries.
+libpath=$(find "$apkroot/lib" "$apkroot/usr/lib" -type d 2>/dev/null | sort -u | tr '\n' ':')
+
+# Profile script for login shells.
+cat > /etc/profile.d/apk-root.sh << EOF
+export PATH="$apkroot/usr/bin:\$PATH"
+export LD_LIBRARY_PATH="${libpath}\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+export PYTHONHOME="$apkroot/usr"
+EOF
+
+# Non-interactive SSH (hc exec, ssh host <cmd>): update sshd SetEnv.
+sshd_conf=/config/sshd/sshd_config
+if [ -f "$sshd_conf" ]; then
+  # Prepend apk-root bin to the existing SetEnv PATH (set by 40-home-bin).
+  sed -i "s|^SetEnv PATH=/config/bin|SetEnv PATH=$apkroot/usr/bin:/config/bin|" "$sshd_conf"
+  # Add LD_LIBRARY_PATH and PYTHONHOME (replace old lines first).
+  sed -i '/^SetEnv LD_LIBRARY_PATH=/d' "$sshd_conf"
+  sed -i '/^SetEnv PYTHONHOME=/d' "$sshd_conf"
+  sed -i "1i SetEnv PYTHONHOME=$apkroot/usr" "$sshd_conf"
+  sed -i "1i SetEnv LD_LIBRARY_PATH=$libpath" "$sshd_conf"
+fi
+
+# --- bootstrap document --------------------------------------------------------
 mkdir -p /config
 cp /etc/herdr/BOOTSTRAP.md /config/BOOTSTRAP.md
 
-chown -R "${PUID:-1000}:${PGID:-1000}" /config/.local /config/bin /config/BOOTSTRAP.md
+chown -R "${PUID:-1000}:${PGID:-1000}" /config/.local /config/bin /config/BOOTSTRAP.md /config/.config /config/apk-root
